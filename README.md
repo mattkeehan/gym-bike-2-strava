@@ -44,6 +44,8 @@ cp .env.local.example .env.local
 ```
 STRAVA_CLIENT_ID=your_client_id_here
 STRAVA_CLIENT_SECRET=your_client_secret_here
+STRAVA_REDIRECT_URI=http://localhost:3000/api/strava/callback
+REDIS_URL=redis://localhost:6379
 ```
 
 ### Development
@@ -130,15 +132,28 @@ vercel
 6. Graph is converted to power samples using workout metadata
 7. TCX file includes realistic per-second power data
 
-### Strava Integration
+### Strava Integration (per-athlete sessions)
 
-1. User clicks "Connect to Strava"
-2. OAuth flow redirects to Strava for authorization
-3. App requests `activity:write` scope
-4. Tokens are stored securely (file-based for MVP)
-5. Tokens automatically refresh when expired
-6. Upload uses Strava's multipart/form-data upload endpoint
-7. Status polling checks for processing completion
+1. "Connect to Strava" hits `/api/strava/connect`, which creates a random, single-use OAuth `state` in Redis bound to the browser by an HttpOnly cookie.
+2. The callback atomically consumes the state (rejecting missing/expired/mismatched/replayed values) **before** exchanging the code, requires the `activity:write` scope, and takes the athlete ID only from Strava's token response.
+3. Tokens are stored per athlete; a fresh random session ID (HttpOnly, SameSite=Lax, Secure in production, 7-day expiry) maps the browser to that athlete.
+4. Every protected request (`/api/strava/upload`, `/upload-status`) resolves the athlete from the session server-side. Upload IDs are bound to the athlete that created them.
+5. Token refresh is per athlete, under a Redis lock, and persists rotated refresh tokens. Revoked credentials require reconnecting.
+6. State-changing endpoints (`POST`) require a same-origin `Origin` header. Auth/athlete responses send `Cache-Control: no-store`.
+7. `/api/strava/disconnect` signs out this browser only; `{ "revoke": true }` also deauthorizes the app at Strava and deletes the stored credentials.
+8. Redis is required (`REDIS_URL`) in every environment, including local development; there is no file or shared-credential fallback and all Strava operations fail closed if Redis is unavailable. AI extraction and TCX download do not need Strava or Redis.
+
+Redis keys (all under `strava:v2:`): `session:<sha256(sid)>`, `tokens:<athleteId>`, `oauth_state:<sha256(state)>`, `upload:<uploadId>`, `lock:refresh:<athleteId>`, `rl:<scope>:<id>`. Logs are structured JSON containing event names and athlete IDs only; no tokens, codes, query strings or workout content.
+
+Run the regression tests with `npm test`.
+
+### Deployment / migration checklist
+
+- Keep multi-user uploads disabled until this is deployed and verified with two consenting test athletes in separate browsers.
+- Set `REDIS_URL`, `STRAVA_CLIENT_ID`, `STRAVA_CLIENT_SECRET`, `STRAVA_REDIRECT_URI` (the full `/api/strava/callback` URL) and verify cookies are `Secure` on production.
+- Privately review historical upload logs/activities and preserve incident evidence before deleting the legacy credential.
+- Delete the legacy shared credential: `DEL strava_tokens` in Redis, and remove any local `.strava-tokens.json`. The code never reads these. Do not migrate it into sessions; all users must reconnect.
+- Ensure rollbacks never redeploy a version that reads the legacy single-user credential.
 
 ## Production Considerations
 
@@ -151,15 +166,12 @@ When deploying to production:
 2. **Environment Variables**:
    - Set `STRAVA_CLIENT_ID` and `STRAVA_CLIENT_SECRET` in your hosting platform
 
-3. **Token Storage** (recommended for production):
-   - Replace file-based storage in `lib/strava-auth.ts` with a database
-   - Look for `// TODO: Replace with database storage` comments
-   - Suggested: PostgreSQL, MongoDB, or your preferred database
+3. **Token Storage**:
+   - Redis (`REDIS_URL`) holds sessions and per-athlete tokens (see Strava Integration above)
 
 4. **Security**:
    - Ensure `.env.local` and `.strava-tokens.json` are in `.gitignore`
    - Use environment variables for all secrets
-   - Consider adding user authentication to protect stored tokens
 
 ## Deploy to Vercel
 
