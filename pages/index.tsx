@@ -31,6 +31,7 @@ export default function Home() {
   
   // Strava integration state
   const [stravaConnected, setStravaConnected] = useState(false);
+  const [stravaAthlete, setStravaAthlete] = useState<{ id: string; name: string } | null>(null);
   const [uploadingToStrava, setUploadingToStrava] = useState(false);
   const [uploadStatus, setUploadStatus] = useState<string>('');
   const [stravaActivityId, setStravaActivityId] = useState<string | null>(null);
@@ -42,27 +43,28 @@ export default function Home() {
     const stravaStatus = params.get('strava');
     const stravaMessage = params.get('message');
     
+    const refreshStatus = () =>
+      fetch('/api/strava/status', { cache: 'no-store' })
+        .then(res => res.json())
+        .then(data => {
+          setStravaConnected(!!data.connected);
+          setStravaAthlete(data.connected ? data.athlete : null);
+        })
+        .catch(() => {
+          setStravaConnected(false);
+          setStravaAthlete(null);
+        });
+
     if (stravaStatus === 'connected') {
-      setStravaConnected(true);
+      refreshStatus();
       setUploadStatus('✓ Successfully connected to Strava!');
-      // Clean up URL
       window.history.replaceState({}, '', '/');
     } else if (stravaStatus === 'error') {
       setError(`Strava connection failed: ${stravaMessage || 'unknown error'}`);
-      // Clean up URL
       window.history.replaceState({}, '', '/');
+      refreshStatus();
     } else {
-      // Check existing connection
-      fetch('/api/strava/callback?check=true')
-        .then(res => res.json())
-        .then(data => {
-          if (data.connected) {
-            setStravaConnected(true);
-          }
-        })
-        .catch(() => {
-          // Silently fail - not connected
-        });
+      refreshStatus();
     }
   }, []);
 
@@ -334,8 +336,30 @@ export default function Home() {
     window.location.href = '/api/strava/connect';
   };
   
+  const handleDisconnectStrava = async (revoke: boolean) => {
+    const message = revoke
+      ? 'Revoke Photo2Strava\'s access to your Strava account? You will need to reconnect on every device.'
+      : 'Sign out of Strava on this browser? Your Strava authorization stays active.';
+    if (!window.confirm(message)) return;
+    try {
+      await fetch('/api/strava/disconnect', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ revoke }),
+      });
+    } catch {
+      // fall through; status is refreshed below
+    }
+    setStravaConnected(false);
+    setStravaAthlete(null);
+    setUploadStatus('');
+  };
+
   const handleUploadToStrava = async () => {
     if (!metrics || !stravaConnected) return;
+
+    const who = stravaAthlete ? ` as ${stravaAthlete.name}` : '';
+    if (!window.confirm(`Upload this workout to Strava${who}?`)) return;
 
     setUploadingToStrava(true);
     setUploadStatus('Preparing upload...');
@@ -370,8 +394,9 @@ export default function Home() {
       const data = await response.json();
 
       if (!response.ok) {
-        if (data.code === 'NOT_CONNECTED') {
+        if (data.code === 'NOT_CONNECTED' || response.status === 401) {
           setStravaConnected(false);
+          setStravaAthlete(null);
           throw new Error('Strava connection expired. Please reconnect.');
         }
         throw new Error(data.error || 'Upload failed');
@@ -384,13 +409,18 @@ export default function Home() {
       const maxAttempts = 30; // 30 seconds max
       const uploadId = data.upload.id;
 
-      const pollStatus = async () => {
+      const pollStatusOnce = async () => {
         attempts++;
         
         const statusResponse = await fetch(`/api/strava/upload-status?uploadId=${uploadId}`);
         const statusData = await statusResponse.json();
 
         if (!statusResponse.ok) {
+          if (statusResponse.status === 401) {
+            setStravaConnected(false);
+            setStravaAthlete(null);
+            throw new Error('Strava connection expired. Please reconnect.');
+          }
           throw new Error(statusData.error || 'Status check failed');
         }
 
@@ -416,6 +446,16 @@ export default function Home() {
 
         // Still processing, check again in 1 seconds
         setTimeout(pollStatus, 1000);
+      };
+
+      const pollStatus = async () => {
+        try {
+          await pollStatusOnce();
+        } catch (pollErr: any) {
+          setError(pollErr.message || 'Failed to check upload status');
+          setUploadingToStrava(false);
+          setUploadStatus('');
+        }
       };
 
       setTimeout(pollStatus, 1000);
@@ -459,7 +499,11 @@ export default function Home() {
         <div style={styles.stravaSection}>
           {stravaConnected ? (
             <div style={styles.connectedBadge}>
-              ✓ Connected to Strava
+              ✓ Connected to Strava{stravaAthlete ? ` as ${stravaAthlete.name}` : ''}
+              {' · '}
+              <a onClick={() => handleDisconnectStrava(false)} style={styles.secondaryLink}>Sign out</a>
+              {' · '}
+              <a onClick={() => handleDisconnectStrava(true)} style={styles.secondaryLink}>Revoke access</a>
             </div>
           ) : (
             <button onClick={handleConnectStrava} style={styles.connectButton}>

@@ -2,6 +2,12 @@
  * Strava API utilities for uploading and managing activities
  */
 
+export class StravaApiError extends Error {
+  constructor(message: string, public status: number) {
+    super(message);
+  }
+}
+
 export interface StravaUploadResponse {
   id: number;
   id_str: string;
@@ -61,8 +67,7 @@ export async function uploadToStrava(
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Strava upload failed: ${response.status} ${errorText}`);
+    throw new StravaApiError(`Strava upload failed: ${response.status}`, response.status);
   }
 
   const data = await response.json();
@@ -89,8 +94,7 @@ export async function checkUploadStatus(
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Failed to check upload status: ${response.status} ${errorText}`);
+    throw new StravaApiError(`Failed to check upload status: ${response.status}`, response.status);
   }
 
   const data = await response.json();
@@ -113,8 +117,7 @@ export async function getAthleteInfo(accessToken: string): Promise<any> {
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Failed to get athlete info: ${response.status} ${errorText}`);
+    throw new StravaApiError(`Failed to get athlete info: ${response.status}`, response.status);
   }
 
   return await response.json();

@@ -49,9 +49,9 @@ Vercel will auto-deploy with the new storage configuration.
 
 ## How It Works
 
-- **Local development**: Uses file storage (`.strava-tokens.json`)
-- **Production (Vercel)**: Uses Vercel KV (Redis)
-- Automatic detection based on `VERCEL` environment variable
+- Sessions and per-athlete tokens are stored in Redis (`REDIS_URL`) in all environments; there is no file fallback
+- If Redis is unavailable, Strava features fail closed
+- See README for the key schema and migration checklist (delete the legacy `strava_tokens` key)
 
 ## Troubleshooting
 
